@@ -1,4 +1,5 @@
 import json
+from contextlib import chdir
 import os
 from pathlib import Path
 import socket
@@ -31,35 +32,41 @@ class DesktopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'XDG_RUNTIME_DIR':temp}):
             config=Path(temp)/'config.json'
             directory=desktop.runtime_directory(config)
-            server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-            server.bind(str(directory/'app.sock'));server.listen(1)
-            got=[]
-            def receive():
-                conn,_=server.accept()
-                with conn:
-                    got.append(desktop.read_message(conn))
-                    conn.sendall(b'OK\n')
-            worker=threading.Thread(target=receive);worker.start()
-            with patch.object(desktop.subprocess,'Popen') as spawn:
-                self.assertEqual(desktop.launch('中文 & question?',config),0)
-                spawn.assert_not_called()
-            worker.join(3);server.close()
-            self.assertEqual(got,['中文 & question?'])
-            self.assertEqual(directory.stat().st_mode & 0o777,0o700)
+            # Portage's temporary build paths can exceed AF_UNIX's 108-byte
+            # limit. Use a relative alias to the same private socket directory.
+            with chdir(directory), patch.object(desktop, 'runtime_directory', return_value=Path('.')):
+                server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                server.bind('app.sock');server.listen(1)
+                got=[]
+                def receive():
+                    conn,_=server.accept()
+                    with conn:
+                        got.append(desktop.read_message(conn))
+                        conn.sendall(b'OK\n')
+                worker=threading.Thread(target=receive);worker.start()
+                with patch.object(desktop.subprocess,'Popen') as spawn:
+                    self.assertEqual(desktop.launch('中文 & question?',config),0)
+                    spawn.assert_not_called()
+                worker.join(3);server.close()
+                self.assertEqual(got,['中文 & question?'])
+                self.assertEqual(directory.stat().st_mode & 0o777,0o700)
 
     def test_lost_ack_is_not_retried(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'XDG_RUNTIME_DIR':temp}):
             config=Path(temp)/'config.json';directory=desktop.runtime_directory(config)
-            server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-            server.bind(str(directory/'app.sock'));server.listen(1)
-            got=[]
-            def receive():
-                conn,_=server.accept()
-                with conn:got.append(desktop.read_message(conn))
-            worker=threading.Thread(target=receive);worker.start()
-            with self.assertRaises(ValueError):desktop.launch('one question',config)
-            worker.join(3);server.close()
-            self.assertEqual(got,['one question'])
+            # Portage's temporary build paths can exceed AF_UNIX's 108-byte
+            # limit. Use a relative alias to the same private socket directory.
+            with chdir(directory), patch.object(desktop, 'runtime_directory', return_value=Path('.')):
+                server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+                server.bind('app.sock');server.listen(1)
+                got=[]
+                def receive():
+                    conn,_=server.accept()
+                    with conn:got.append(desktop.read_message(conn))
+                worker=threading.Thread(target=receive);worker.start()
+                with self.assertRaises(ValueError):desktop.launch('one question',config)
+                worker.join(3);server.close()
+                self.assertEqual(got,['one question'])
 
     def test_unsafe_runtime_directory_rejected(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {'XDG_RUNTIME_DIR':temp}):
