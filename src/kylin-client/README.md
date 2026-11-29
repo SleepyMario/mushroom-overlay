@@ -141,3 +141,13 @@ is retained until it disconnects; reconnecting starts at LAN again. Requests
 are never replayed. `--check` checks route selection without opening a tunnel.
 Run the helper under a user service with Restart=always for persistent use.
 This helper uses an existing WireGuard route; it does not configure the VPN.
+
+### Desktop question input
+
+`qylyn-client --question-stdin` reads a UTF-8 question (up to 16 KiB) from stdin
+and opens it in the native app. Empty input opens the app without submitting.
+Mushroom Desktop uses this interface. A private per-configuration Unix socket
+forwards subsequent requests to one app process; every question opens its own
+window, preserving existing drafts/replies. Questions are not logged or placed
+on command lines. The process uses `desktop-bar/profiles` under the existing
+client config directory, with the same service/archive and connection settings.

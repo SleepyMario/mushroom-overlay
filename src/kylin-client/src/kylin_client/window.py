@@ -3,7 +3,9 @@ import json
 from bisect import bisect_left, bisect_right
 import math
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
+import queue
+import time
 from .themes import THEMES, load_theme, save_ui, web_css, gtk_css
 
 ZOOM_LEVELS = (50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400)
@@ -94,7 +96,7 @@ def configure(path, parent=None):
         dialog.destroy()
 
 
-def run_window(url, profile, config_path, stopped):
+def run_window(url, profile, config_path, stopped, open_requests=None):
     Gtk, WebKit2, GLib, Gio = toolkit()
     GLib.set_prgname('kylin-client')
     GLib.set_application_name('Qylyn')
@@ -202,7 +204,23 @@ def run_window(url, profile, config_path, stopped):
         window = Gtk.ApplicationWindow(application=app, title='Qylyn')
         window.set_default_size(1200, 850)
         window.set_icon_name('kylin-client')
-        header = Gtk.HeaderBar(title='Qylyn', show_close_button=True)
+        header = Gtk.HeaderBar(show_close_button=True)
+        # A bounded title and overflow menu keep native controls from imposing
+        # a desktop-wide minimum width on the WebView.
+        from gi.repository import Pango
+        title = Gtk.Label(label='Qylyn', ellipsize=Pango.EllipsizeMode.END)
+        title.set_width_chars(1)
+        title.set_max_width_chars(20)
+        header.set_custom_title(title)
+        menu_button = Gtk.MenuButton()
+        menu_button.add(Gtk.Image.new_from_icon_name('open-menu-symbolic', Gtk.IconSize.BUTTON))
+        menu_button.set_tooltip_text('Theme, pages and connection settings')
+        menu_button.get_accessible().set_name('Qylyn menu')
+        popover = Gtk.Popover.new(menu_button)
+        menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=12)
+        popover.add(menu_box)
+        menu_button.set_popover(popover)
+        header.pack_end(menu_button)
         window.set_titlebar(header)
         header.get_style_context().add_class('kylin-client-header')
         Gtk.StyleContext.add_provider_for_screen(window.get_screen(), shell_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -212,11 +230,14 @@ def run_window(url, profile, config_path, stopped):
         footer = Gtk.Box()
         footer.get_style_context().add_class('kylin-client-footer')
         credit = Gtk.Label(label="In remembrance of 'Taiwan Numba One', 1997-2030")
+        credit.set_ellipsize(Pango.EllipsizeMode.END)
+        credit.set_width_chars(1)
+        credit.set_tooltip_text(credit.get_text())
         credit.set_margin_start(10)
         credit.set_margin_end(10)
         credit.set_margin_top(3)
         credit.set_margin_bottom(3)
-        footer.pack_end(credit, False, False, 0)
+        footer.pack_end(credit, True, True, 0)
         layout.pack_end(footer, False, False, 0)
         window.add(layout)
         apply_theme(view)
@@ -227,7 +248,7 @@ def run_window(url, profile, config_path, stopped):
         theme_picker.set_tooltip_text('Colour scheme — saved on this device')
         theme_picker.get_accessible().set_name('Colour scheme')
         theme_picker.connect('changed', change_theme)
-        header.pack_start(theme_picker)
+        menu_box.pack_start(theme_picker, False, False, 0)
         theme_widgets[window] = (view, theme_picker)
         zoom_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         smaller = Gtk.Button(label='−')
@@ -267,7 +288,7 @@ def run_window(url, profile, config_path, stopped):
                 button.get_accessible().set_name('Conversations (beta)')
             button.set_tooltip_text('Open ' + label.lower() + ' in this window')
             button.connect('clicked', lambda _, path=target: view.load_uri(url.rstrip('/') + path))
-            header.pack_end(button)
+            menu_box.pack_start(button, False, False, 0)
         back = Gtk.Button.new_from_icon_name('go-previous-symbolic', Gtk.IconSize.BUTTON)
         forward = Gtk.Button.new_from_icon_name('go-next-symbolic', Gtk.IconSize.BUTTON)
         back.set_tooltip_text('Back'); forward.set_tooltip_text('Forward')
@@ -283,8 +304,9 @@ def run_window(url, profile, config_path, stopped):
         settings_button = Gtk.Button.new_from_icon_name('emblem-system-symbolic', Gtk.IconSize.BUTTON)
         settings_button.set_tooltip_text('Connection settings')
         settings_button.connect('clicked', lambda _: configure(config_path, window))
-        header.pack_end(settings_button)
-        view.connect('notify::title', lambda v, _: header.set_title(v.get_title() or 'Qylyn'))
+        menu_box.pack_start(settings_button, False, False, 0)
+        menu_box.show_all()
+        view.connect('notify::title', lambda v, _: title.set_text(v.get_title() or 'Qylyn'))
         view.connect('decide-policy', policy)
         view.connect('create', lambda v, _: make_window(v))
         # Honour the page's beforeunload prompt (for example an unsaved note).
@@ -298,11 +320,32 @@ def run_window(url, profile, config_path, stopped):
         window.show_all()
         return view
 
+    held_for_request = False
+    initial_request_deadline = time.monotonic() + 45
+
     def activate(_):
-        make_window().load_uri(url)
+        nonlocal held_for_request
+        if open_requests is None:
+            make_window().load_uri(url)
+        else:
+            app.hold()
+            held_for_request = True
     app.connect('activate', activate)
     def check_stop():
-        if stopped.is_set():
+        nonlocal held_for_request
+        if open_requests is not None:
+            try:
+                question, accepted = open_requests.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                target = url + ('?' + urlencode({'q': question}) if question else '')
+                make_window().load_uri(target)
+                accepted.set()
+                if held_for_request:
+                    app.release()
+                    held_for_request = False
+        if stopped.is_set() or (held_for_request and time.monotonic() > initial_request_deadline):
             app.quit()
             return False
         return True

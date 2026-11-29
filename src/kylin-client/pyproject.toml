@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kylin-client"
-version = "0.1.0"
+version = "0.1.1"
 description = "Configurable desktop client for a central Qylyn service"
 requires-python = ">=3.11"
 license = "MIT"

@@ -254,9 +254,16 @@ def main(argv=None):
     parser.add_argument('--config', type=Path, default=config_home() / 'config.json')
     parser.add_argument('--configure', action='store_true', help='edit connection settings without starting the model')
     parser.add_argument('--no-open', action='store_true', help='serve the client without opening a window; Ctrl+C stops it')
+    parser.add_argument('--question-stdin', action='store_true', help='open a question from standard input in the app (used by desktop panels)')
     parser.add_argument('--check', action='store_true', help='check the configured service without launching a window or changing conversations')
     args = parser.parse_args(argv)
     try:
+        if args.question_stdin:
+            if args.configure or args.no_open or args.check:
+                raise ValueError('--question-stdin cannot be combined with other actions.')
+            from .desktop import launch, MAX_QUESTION_BYTES
+            question = sys.stdin.buffer.read(MAX_QUESTION_BYTES + 1).decode('utf-8')
+            return launch(question, args.config)
         if args.configure or not args.config.exists():
             if not configure(args.config):
                 return 0
@@ -291,7 +298,7 @@ def main(argv=None):
         return 0
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print('Qylyn client: ' + str(exc), file=sys.stderr)
-        if not (args.no_open or args.check):
+        if not (args.no_open or args.check or args.question_stdin):
             try:
                 from .window import show_error
                 show_error(str(exc))
